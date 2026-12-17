@@ -16,7 +16,6 @@
  */
 package org.apache.tomcat.util.net;
 
-import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -37,27 +36,30 @@ import org.junit.Test;
  * native access on the same socket.
  *
  * This test exercises the locking contract without ever reaching JNI: it uses a
- * fresh {@link AprEndpoint} (no SSL) so no SSL output buffer is created, and it
- * forces the wrapper into the closed state so every {@code populate*()} returns
- * at the {@code closed} guard and {@code close()} returns before the poller is
- * used. The native APR layer is therefore never invoked.
+ * fresh {@link AprEndpoint} (no SSL) so no SSL output buffer is created and no
+ * poller is started, and it forces the wrapper into the closed state so every
+ * {@code populate*()} returns at the {@code closed} guard. {@code close()} is
+ * exercised on a wrapper that has not been closed so that it performs the
+ * close, which skips the poller as the endpoint has none. The native APR layer
+ * is therefore never invoked.
  */
 public class TestAprEndpointCloseRace {
 
-    private AprEndpoint.AprSocketWrapper newClosedWrapper() throws Exception {
+    private AprEndpoint.AprSocketWrapper newWrapper() throws Exception {
         AprEndpoint endpoint = new AprEndpoint();
         // close() releases the processor associated with the socket
         endpoint.setHandler(new NoOpHandler());
         // Fresh endpoint => isSSLEnabled() is false => no SSL output buffer, so
         // constructing the wrapper touches no native code.
-        AprEndpoint.AprSocketWrapper wrapper =
-                new AprEndpoint.AprSocketWrapper(Long.valueOf(1), endpoint);
+        return new AprEndpoint.AprSocketWrapper(Long.valueOf(1), endpoint);
+    }
+
+
+    private AprEndpoint.AprSocketWrapper newClosedWrapper() throws Exception {
+        AprEndpoint.AprSocketWrapper wrapper = newWrapper();
         // Marking the wrapper closed makes every populate*() bail at the closed
-        // check and makes close() return before the poller is used, so JNI is
-        // never reached.
-        Field closed = AprEndpoint.AprSocketWrapper.class.getDeclaredField("closed");
-        closed.setAccessible(true);
-        closed.setBoolean(wrapper, true);
+        // check, so JNI is never reached.
+        wrapper.closed.set(true);
         return wrapper;
     }
 
@@ -187,7 +189,7 @@ public class TestAprEndpointCloseRace {
      * Same contention proof, specialised for close().
      */
     private void assertCloseContends() throws Exception {
-        final AprEndpoint.AprSocketWrapper wrapper = newClosedWrapper();
+        final AprEndpoint.AprSocketWrapper wrapper = newWrapper();
         final Lock lock = wrapper.getLock();
 
         final CountDownLatch started = new CountDownLatch(1);
